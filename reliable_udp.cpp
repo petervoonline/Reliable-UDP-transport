@@ -65,6 +65,22 @@ int main(int argc, char* argv[]) {
 	}
 	printf("Main:\tconnected to %s in %.3f sec, pkt size %d bytes\n", target_host, (double)(clock() - open_start) / CLOCKS_PER_SEC, MAX_PKT_SIZE);
 
+	// send the buffer
+	char* char_buf = (char*)dword_buf;
+	UINT64 byte_buf_size = dword_buf_size << 2; // convert to bytes
+	UINT64 off = 0;
+	while (off < byte_buf_size) {
+		int bytes = (int)min(byte_buf_size - off, (UINT64)(MAX_PKT_SIZE - sizeof(SenderDataHeader)));
+		status = ss.Send(char_buf + off, bytes);
+		if (status != STATUS_OK) {
+			printf("Main:\tsend failed with status %d\n", status);
+			delete[] dword_buf;
+			WSACleanup();
+			return 1;
+		}
+		off += bytes;
+	}
+
 	// close connection
 	double elapsed_time;
 	status = ss.Close(&elapsed_time);
@@ -74,6 +90,12 @@ int main(int argc, char* argv[]) {
 		WSACleanup();
 		return 1;
 	}
+	Checksum cs;
+	DWORD check = cs.CRC32((unsigned char*)char_buf, byte_buf_size);
+	printf("Main:\ttransfer finished in %.3f sec, %.2f Kbps, checksum %X\n",
+		elapsed_time, byte_buf_size * 8 / elapsed_time / 1e3, check);
+	printf("Main:\testRTT %.3f, ideal rate %.2f Kbps\n", ss.get_est_rtt(),
+		sender_window * (MAX_PKT_SIZE - sizeof(SenderDataHeader)) * 8 / ss.get_est_rtt() / 1e3);
 
 	delete[] dword_buf;
 	WSACleanup();

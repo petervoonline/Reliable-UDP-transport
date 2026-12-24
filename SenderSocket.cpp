@@ -75,6 +75,104 @@ double SenderSocket::elapsed() {
 	return (double)(now.QuadPart - start_time.QuadPart) / freq.QuadPart;
 }
 
+DWORD WINAPI SenderSocket::worker_run(LPVOID param) {
+	SenderSocket* ss = (SenderSocket*)param;
+	ss->worker();
+	return 0;
+}
+
+void SenderSocket::worker() {
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	HANDLE events[] = {socket_ready, full, quit_event};
+	while (true) {
+		DWORD timeout = INFINITE;
+		if (base < next_to_send) {
+			timeout = (DWORD)max(0.0, (timer_expire - elapsed()) * 1000);
+		}
+		DWORD ret = WaitForMultipleObjects(3, events, FALSE, timeout);
+		switch (ret) {
+		case WAIT_TIMEOUT:
+			//retx base
+			if (base_retx == MAX_ATTEMPTS - 1) {
+				worker_status = TIMEOUT;
+				break;
+			}
+			worker_status = send_pkt(base);
+			base_retx++;
+			timeouts++;
+			timer_expire = elapsed() + rto;
+			break;
+		case WAIT_OBJECT_0:
+			worker_status = receive_ack();
+			break;
+		case WAIT_OBJECT_0 + 1:
+			if (next_to_send == 0) {
+				data_start_time = elapsed();
+			}
+			if (base == next_to_send) {
+				timer_expire = elapsed() + rto;
+			}
+			worker_status = send_pkt(next_to_send);
+			next_to_send++;
+			break;
+		case WAIT_OBJECT_0 + 2:
+			break;
+		default:
+			printf("[%6.3f] --> failed wait with %d\n", elapsed(), GetLastError());
+			worker_status = FAILED_RECV;
+		}
+		if (ret == WAIT_OBJECT_0 + 2 || worker_status != STATUS_OK || (closing && base == seq)) {
+			break;
+		}
+	}
+	SetEvent(quit_event); //signal quit
+}
+
+int SenderSocket::send_pkt(DWORD n) {
+	Packet* p = pending_pkts + n % sender_window;
+	p->tx_time = elapsed();
+	if (sendto(sock, p->pkt, p->size, 0, (struct sockaddr*)&remote, sizeof(remote)) == SOCKET_ERROR) {
+		printf("[%6.3f] --> failed sendto with %d\n", elapsed(), WSAGetLastError());
+		return FAILED_SEND;
+	}
+	return STATUS_OK;
+}
+
+int SenderSocket::receive_ack() {
+	ReceiverHeader rh;
+	if (recvfrom(sock, (char*)&rh, sizeof(rh), 0, NULL, NULL) == SOCKET_ERROR) {
+		int err = WSAGetLastError();
+		if (err == WSAEWOULDBLOCK) {
+			return STATUS_OK;
+		}
+		printf("[%6.3f] <-- failed recvfrom with %d\n", elapsed(), err);
+		return FAILED_RECV;
+	}
+	DWORD y = rh.ackSeq;
+	if (y > base) {
+		//RTT sample only if base not retx
+		if (base_retx == 0) {
+			double sample = elapsed() - pending_pkts[(y - 1) % sender_window].tx_time;
+			est_rtt = (1 - ALPHA) * est_rtt + ALPHA * sample;
+			dev_rtt = (1 - BETA) * dev_rtt + BETA * fabs(sample - est_rtt);
+			rto = est_rtt + 4 * max(dev_rtt, 0.010);
+		}
+		base = y;
+		base_retx = 0;
+		dup_acks = 0;
+		last_ack_time = elapsed();
+		timer_expire = last_ack_time + rto;
+		effective_window = min(sender_window, (int)rh.recvWnd);
+		// how much we can advance the semaphore
+		int new_released = (int)(base + effective_window - last_released);
+		if (new_released > 0) {
+			ReleaseSemaphore(empty, new_released, NULL);
+			last_released += new_released;
+		}
+	}
+	return STATUS_OK;
+}
+
 int SenderSocket::Open(const char* target_host, int port, int sender_window, LinkProperties* lp) {
 	if (connected) {
 		return ALREADY_CONNECTED;
@@ -163,15 +261,52 @@ int SenderSocket::Open(const char* target_host, int port, int sender_window, Lin
 			rto = 3 * est_rtt;
 			effective_window = min(sender_window, (int)rh.recvWnd);
 			connected = true;
+			pending_pkts = new Packet[sender_window];
+			empty = CreateSemaphore(NULL, 0, sender_window, NULL);
+			full = CreateSemaphore(NULL, 0, sender_window, NULL);
+			socket_ready = CreateEvent(NULL, FALSE, FALSE, NULL);
+			quit_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+			last_released = effective_window;
+			ReleaseSemaphore(empty, last_released, NULL);
+			WSAEventSelect(sock, socket_ready, FD_READ);
+			worker_thread = CreateThread(NULL, 0, worker_run, this, 0, NULL);
 			return STATUS_OK;
 		}
 	}
 	return TIMEOUT;
 }
 
+int SenderSocket::Send(char* buf, int bytes) {
+	if (!connected) {
+		return NOT_CONNECTED;
+	}
+	// wait for a free slot or quit
+	HANDLE events[] = {quit_event, empty};
+	if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0) {
+		return worker_status;
+	}
+	Packet* p = pending_pkts + seq % sender_window;
+	SenderDataHeader* hdr = (SenderDataHeader*)p->pkt;
+	hdr->flags = Flags();
+	hdr->seq = seq;
+	memcpy(p->pkt + sizeof(SenderDataHeader), buf, bytes);
+	p->size = sizeof(SenderDataHeader) + bytes;
+	seq++; // receiver ACKs with the next sequence number
+	ReleaseSemaphore(full, 1, NULL);
+	return STATUS_OK;
+}
+
 int SenderSocket::Close(double* elapsed_time) {
 	if (!connected) {
 		return NOT_CONNECTED;
+	}
+	closing = true;
+	SetEvent(socket_ready);
+	WaitForSingleObject(worker_thread, INFINITE);
+	CloseHandle(worker_thread);
+	worker_thread = NULL;
+	if (worker_status != STATUS_OK) {
+		return worker_status;
 	}
 	*elapsed_time = last_ack_time - data_start_time;
 	// initialize FIN
