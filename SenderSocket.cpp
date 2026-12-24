@@ -75,6 +75,25 @@ double SenderSocket::elapsed() {
 	return (double)(now.QuadPart - start_time.QuadPart) / freq.QuadPart;
 }
 
+DWORD WINAPI SenderSocket::stats_run(LPVOID param) {
+	SenderSocket* ss = (SenderSocket*)param;
+	int payload = MAX_PKT_SIZE - sizeof(SenderDataHeader);
+	DWORD prev_base = ss->base;
+	double prev_time = ss->elapsed();
+	while (WaitForSingleObject(ss->quit_event, 2000) == WAIT_TIMEOUT) {
+		double now = ss->elapsed();
+		DWORD base = ss->base;
+		// speed since the last print
+		double mbps = (double)(base - prev_base) * 8 * payload / (now - prev_time) / 1e6;
+		printf("[%3d] B %6d (%5.1f MB) N %6d T %d F %d W %d S %.3f Mbps RTT %.3f\n",
+			(int)now, base, (double)base * payload / 1e6, ss->seq, ss->timeouts,
+			ss->fast_retx, ss->effective_window, mbps, ss->est_rtt);
+		prev_base = base;
+		prev_time = now;
+	}
+	return 0;
+}
+
 DWORD WINAPI SenderSocket::worker_run(LPVOID param) {
 	SenderSocket* ss = (SenderSocket*)param;
 	ss->worker();
@@ -283,6 +302,7 @@ int SenderSocket::Open(const char* target_host, int port, int sender_window, Lin
 			ReleaseSemaphore(empty, last_released, NULL);
 			WSAEventSelect(sock, socket_ready, FD_READ);
 			worker_thread = CreateThread(NULL, 0, worker_run, this, 0, NULL);
+			stats_thread = CreateThread(NULL, 0, stats_run, this, 0, NULL);
 			return STATUS_OK;
 		}
 	}
@@ -318,6 +338,9 @@ int SenderSocket::Close(double* elapsed_time) {
 	WaitForSingleObject(worker_thread, INFINITE);
 	CloseHandle(worker_thread);
 	worker_thread = NULL;
+	WaitForSingleObject(stats_thread, INFINITE);
+	CloseHandle(stats_thread);
+	stats_thread = NULL;
 	if (worker_status != STATUS_OK) {
 		return worker_status;
 	}
