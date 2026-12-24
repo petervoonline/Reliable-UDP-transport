@@ -3,6 +3,7 @@
  * Fall 2026
  */
 
+#include "checksum.h"
 #include "pch.h"
 
 int main(int argc, char* argv[]) {
