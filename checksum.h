@@ -1,8 +1,3 @@
-/* Peter Vo
- * CSCE 612
- * Fall 2026
- */
-
 #ifndef CHECKSUM_H
 #define CHECKSUM_H
 

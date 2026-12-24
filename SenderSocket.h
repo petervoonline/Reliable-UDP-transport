@@ -1,8 +1,3 @@
-/* Peter Vo
- * CSCE 612
- * Fall 2026
- */
-
 #ifndef SENDERSOCK_H
 #define SENDERSOCK_H
 

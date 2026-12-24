@@ -1,8 +1,3 @@
-/* Peter Vo
- * CSCE 612
- * Fall 2026
- */
-
 #include "SenderSocket.h"
 #include "checksum.h"
 #include "pch.h"
