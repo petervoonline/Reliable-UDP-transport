@@ -32,7 +32,25 @@ reliable_udp.exe <host> <power> <window> <rtt> <fwd loss> <rtn loss> <speed Mbps
 - `fwd loss`, `rtn loss` loss rate of data packets and ACKs, from 0 to 1
 - `speed Mbps` link speed for the receiver to emulate
 
-The program needs a receiver that listens on UDP port 22345 and speaks the same protocol. The receiver is not included in this repo.
+## Running with the receiver
+
+Building the solution also builds `receiver.exe`, which emulates the link using the RTT, loss and speed the sender asks for in the SYN.
+
+1. Start the receiver in one window. It takes no arguments and listens on UDP port 22345.
+
+   ```
+   receiver.exe
+   ```
+
+2. Run the sender in a second window and point it at the receiver.
+
+   ```
+   reliable_udp.exe localhost 20 50 0.1 0.01 0 100
+   ```
+
+3. When the transfer is done, both sides print the same checksum. Press Ctrl+C to stop the receiver.
+
+To run across two machines, start the receiver on one and use its hostname or IP as the sender's host. The receiver's UDP port 22345 has to be allowed through the firewall.
 
 Example:
 
