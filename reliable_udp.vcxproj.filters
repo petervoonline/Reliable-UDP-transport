@@ -18,6 +18,9 @@
     <ClCompile Include="reliable_udp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SenderSocket.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="checksum.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -26,6 +29,9 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="SenderSocket.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="checksum.h">
       <Filter>Header Files</Filter>
     </ClInclude>
