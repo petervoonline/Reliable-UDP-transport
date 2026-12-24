@@ -170,6 +170,19 @@ int SenderSocket::receive_ack() {
 			last_released += new_released;
 		}
 	}
+	else if (y == base && base < next_to_send) {
+		dup_acks++;
+		//fast retx
+		if (dup_acks == 3) {
+			int status = send_pkt(base);
+			if (status != STATUS_OK) {
+				return status;
+			}
+			base_retx++;
+			fast_retx++;
+			timer_expire = elapsed() + rto;
+		}
+	}
 	return STATUS_OK;
 }
 
